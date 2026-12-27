@@ -20,13 +20,35 @@ class SubwayApiService {
       case '1009': return '9호선';
       case '1063': return '경의중앙선';
       case '1065': return '공항철도';
+      case '1067': return '경춘선';
       case '1075': return '수인분당선';
       case '1077': return '신분당선';
       case '1092': return '우이신설선';
       case '1093': return '서해선';
       case '1094': return 'GTX-A';
-      default: return subwayId.isEmpty ? '지하철' : '${subwayId}호선';
+      case '1032': return 'GTX-A(연계)';
+      default:
+        if (subwayId.isEmpty) return '지하철';
+        return subwayId.endsWith('호선') ? subwayId : '노선 $subwayId';
     }
+  }
+
+  String _resolveCongestion(Map<String, dynamic> m, String line, DateTime now) {
+    for (final k in ['congestion', 'trainCongestion', 'lstrmCong', 'trnsitCo']) {
+      final v = (m[k] ?? '').toString().trim();
+      if (v.isNotEmpty && v != 'null') {
+        if (v.contains('혼잡') || v == '3' || v == 'HIGH') return '혼잡(실시간)';
+        if (v.contains('보통') || v == '2' || v == 'MID') return '보통(실시간)';
+        if (v.contains('여유') || v == '1' || v == 'LOW') return '여유(실시간)';
+      }
+    }
+
+    final h = now.hour;
+    final isRush = (h >= 7 && h <= 9) || (h >= 18 && h <= 20);
+    if (line.contains('3호선') || line.contains('2호선') || line.contains('9호선')) {
+      return isRush ? '혼잡(추정)' : '보통(추정)';
+    }
+    return isRush ? '보통(추정)' : '여유(추정)';
   }
 
   Future<List<TransitArrival>> fetchArrivals(String stationName) async {
@@ -75,7 +97,7 @@ class SubwayApiService {
           direction: dir,
           stopsRemaining: stops,
           secondsRemaining: sec,
-          congestion: '정보없음',
+          congestion: _resolveCongestion(m, line, now),
           isExpress: btrainMsg.contains('급행') || arvlMsg2.contains('급행'),
           isLastTrain: (m['lstTrainYn'] ?? '0').toString() == '1',
           rawMessage: arvlMsg2,

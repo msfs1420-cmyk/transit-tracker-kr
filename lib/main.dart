@@ -5,6 +5,7 @@ import 'services/bus_api_service.dart';
 import 'services/location_stop_service.dart';
 import 'services/subway_api_service.dart';
 import 'widgets/subway_route_diagram.dart';
+import 'widgets/alert_rules_tab.dart';
 
 void main() => runApp(const TransitTrackerApp());
 
@@ -335,6 +336,15 @@ class _HomeScaffoldState extends State<HomeScaffold> {
                       decoration: const InputDecoration(labelText: '출발역', isDense: true),
                     ),
                   ),
+                  IconButton(
+                    onPressed: () {
+                      final tmp = _fromCtrl.text;
+                      _fromCtrl.text = _toCtrl.text;
+                      _toCtrl.text = tmp;
+                      _searchRoute();
+                    },
+                    icon: const Text('⇄', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
@@ -384,10 +394,8 @@ class _HomeScaffoldState extends State<HomeScaffold> {
                     ),
             ),
           ] else
-            const Expanded(
-              child: Center(
-                child: Text('출·도착/재난 알림 설정은 다음 패치에서 연결됩니다.'),
-              ),
+            Expanded(
+              child: AlertRulesTab(bannerMsg: _bannerMsg),
             ),
         ],
       ),
