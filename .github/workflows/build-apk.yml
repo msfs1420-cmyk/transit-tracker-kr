@@ -31,11 +31,12 @@ jobs:
               <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\n"""
           if "ACCESS_FINE_LOCATION" not in s:
               s = s.replace("<application", perms + "    <application", 1)
-          s = s.replace("<application", "<application android:usesCleartextTraffic=\"true\"", 1)
+          if "usesCleartextTraffic" not in s:
+              s = s.replace("<application", "<application android:usesCleartextTraffic=\"true\"", 1)
           open(p, "w").write(s)
           '
       - run: flutter pub get
-      - run: flutter build apk --release
+      - run: flutter build apk --release --no-tree-shake-icons
       - uses: actions/upload-artifact@v4
         with:
           name: transit-tracker-kr-apk

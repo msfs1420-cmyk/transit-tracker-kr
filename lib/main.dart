@@ -16,6 +16,7 @@ class TransitTrackerApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
+        fontFamily: 'Roboto',
         scaffoldBackgroundColor: const Color(0xFFFFFDF9),
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF7CC6FE)),
       ),
@@ -37,6 +38,7 @@ class _HomeScaffoldState extends State<HomeScaffold> {
   int _tabIndex = 0;
   bool _loading = false;
   String _statusMsg = '주변 정류장 불러오는 중...';
+  String _coordsMsg = '';
   List<NearbyStop> _stops = [];
   NearbyStop? _selectedStop;
   List<TransitArrival> _arrivals = [];
@@ -73,24 +75,33 @@ class _HomeScaffoldState extends State<HomeScaffold> {
   }
 
   Future<void> _scanNearby() async {
-    setState(() { _loading = true; _statusMsg = 'GPS 위치 스캔 중...'; });
+    setState(() {
+      _loading = true;
+      _statusMsg = 'GPS 위치 스캔 중...';
+    });
     try {
       final pos = await _locService.getCurrentPosition();
+      _coordsMsg = 'GPS ${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}';
       final busStops = await _locService.fetchNearbyBusStops(pos.latitude, pos.longitude);
       setState(() {
         _stops = busStops;
-        _statusMsg = busStops.isEmpty ? '주변 정류장이 없어요.' : '가까운 정류장 ${busStops.length}곳';
+        _statusMsg = busStops.isEmpty
+            ? '주변 정류장이 없어요. ($_coordsMsg)'
+            : '가까운 정류장 ${busStops.length}곳 ($_coordsMsg)';
       });
       if (busStops.isNotEmpty) await _selectStop(busStops.first);
     } catch (e) {
-      setState(() => _statusMsg = '$e');
+      setState(() => _statusMsg = '오류: $e');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _selectStop(NearbyStop stop) async {
-    setState(() { _selectedStop = stop; _loading = true; });
+    setState(() {
+      _selectedStop = stop;
+      _loading = true;
+    });
     try {
       var list = stop.cityCode == '11'
           ? await _busService.fetchSeoulBusByArsId(stop.id)
@@ -98,9 +109,12 @@ class _HomeScaffoldState extends State<HomeScaffold> {
       if (list.isEmpty && stop.cityCode != null) {
         list = await _busService.fetchTagoArrivals(cityCode: stop.cityCode!, nodeId: stop.id);
       }
-      setState(() => _arrivals = list);
+      setState(() {
+        _arrivals = list;
+        if (list.isEmpty) _statusMsg = '${stop.name} 도착 데이터가 비어 있어요.';
+      });
     } catch (e) {
-      setState(() => _statusMsg = '$e');
+      setState(() => _statusMsg = '도착 오류: $e');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -113,7 +127,10 @@ class _HomeScaffoldState extends State<HomeScaffold> {
         title: const Text('콩버스 · 콩철', style: TextStyle(fontWeight: FontWeight.w800)),
         backgroundColor: const Color(0xFFFFF1F5),
         actions: [
-          IconButton(onPressed: _scanNearby, icon: const Icon(Icons.my_location_rounded)),
+          TextButton(
+            onPressed: _scanNearby,
+            child: const Text('재스캔', style: TextStyle(fontWeight: FontWeight.w800)),
+          ),
         ],
       ),
       body: Column(
@@ -126,35 +143,41 @@ class _HomeScaffoldState extends State<HomeScaffold> {
               color: const Color(0xFFFFF6D6),
               borderRadius: BorderRadius.circular(18),
             ),
-            child: const Text('🚨 긴급재난·돌발 감시 슬롯 (승인 후 자동 연결)',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+            child: const Text(
+              '긴급재난·돌발 감시 슬롯 (승인 후 자동 연결)',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+            ),
           ),
           if (_tabIndex == 0) ...[
-            SizedBox(
-              height: 52,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                itemCount: _stops.length,
-                itemBuilder: (context, idx) {
-                  final s = _stops[idx];
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                    child: ChoiceChip(
-                      label: Text('${s.name} (${s.distanceMeters.round()}m)'),
-                      selected: _selectedStop?.id == s.id,
-                      selectedColor: const Color(0xFFCDEAC0),
-                      onSelected: (_) => _selectStop(s),
-                    ),
-                  );
-                },
+            if (_stops.isNotEmpty)
+              SizedBox(
+                height: 52,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  itemCount: _stops.length,
+                  itemBuilder: (context, idx) {
+                    final s = _stops[idx];
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                      child: ChoiceChip(
+                        label: Text('${s.name} (${s.distanceMeters.round()}m)'),
+                        selected: _selectedStop?.id == s.id,
+                        selectedColor: const Color(0xFFCDEAC0),
+                        onSelected: (_) => _selectStop(s),
+                      ),
+                    );
+                  },
+                ),
               ),
-            ),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _arrivals.isEmpty
-                      ? Center(child: Text(_statusMsg))
+                      ? Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Center(child: Text(_statusMsg, textAlign: TextAlign.center)),
+                        )
                       : ListView.builder(
                           itemCount: _arrivals.length,
                           itemBuilder: (context, i) {
@@ -194,9 +217,9 @@ class _HomeScaffoldState extends State<HomeScaffold> {
         selectedIndex: _tabIndex,
         onDestinationSelected: (i) => setState(() => _tabIndex = i),
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.near_me), label: '주변'),
-          NavigationDestination(icon: Icon(Icons.alt_route), label: '경로'),
-          NavigationDestination(icon: Icon(Icons.notifications), label: '알림'),
+          NavigationDestination(icon: SizedBox.shrink(), label: '주변'),
+          NavigationDestination(icon: SizedBox.shrink(), label: '경로'),
+          NavigationDestination(icon: SizedBox.shrink(), label: '알림'),
         ],
       ),
     );
