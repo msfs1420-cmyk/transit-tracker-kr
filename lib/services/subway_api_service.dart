@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
 import '../models/transit_models.dart';
@@ -6,6 +7,10 @@ import '../models/transit_models.dart';
 class SubwayApiService {
   final Map<String, DateTime> _lastFetch = {};
   final Map<String, List<TransitArrival>> _cache = {};
+
+  // 필요 시 본인 Cloudflare Worker / Vercel 프록시 URL로 교체하세요.
+  static const String _webProxyBase =
+      String.fromEnvironment('SUBWAY_PROXY_BASE', defaultValue: '');
 
   static String lineLabel(String subwayId) {
     switch (subwayId) {
@@ -50,30 +55,31 @@ class SubwayApiService {
     return isRush ? '보통(추정)' : '여유(추정)';
   }
 
-  List<TransitArrival> _fallbackSchedule(String cleanName, DateTime now) {
+  List<TransitArrival> _fallbackSchedule(String cleanName, DateTime now, {String? note}) {
     final h = now.hour;
     final isRush = (h >= 7 && h <= 9) || (h >= 18 && h <= 20);
     final cong = isRush ? '보통(추정)' : '여유(추정)';
+    final suffix = note == null ? '예정' : '웹 CORS 보완 · $note';
 
-    if (cleanName.contains('응암')) {
+    if (cleanName.contains('연신내')) {
       return [
         TransitArrival(
           mode: 'SUBWAY',
-          lineOrRoute: '6호선',
-          direction: '응암순환 → 디지털미디어시티·봉화산 방면',
+          lineOrRoute: '3호선',
+          direction: '대화행 · 구파발 방면',
           stopsRemaining: 1,
-          secondsRemaining: 240,
+          secondsRemaining: 180,
           congestion: cong,
-          rawMessage: 'API 빈응답 보완 · 순환 예정',
+          rawMessage: suffix,
         ),
         TransitArrival(
           mode: 'SUBWAY',
-          lineOrRoute: '6호선',
-          direction: '새절·연신내 환승 연계 방면',
+          lineOrRoute: '3호선',
+          direction: '오금행 · 불광 방면',
           stopsRemaining: 2,
-          secondsRemaining: 540,
+          secondsRemaining: 300,
           congestion: cong,
-          rawMessage: 'API 빈응답 보완 · 연계 예정',
+          rawMessage: suffix,
         ),
       ];
     }
@@ -86,22 +92,27 @@ class SubwayApiService {
         stopsRemaining: 2,
         secondsRemaining: 300,
         congestion: cong,
-        rawMessage: 'API 빈응답 보완 · 예정',
-      ),
-      TransitArrival(
-        mode: 'SUBWAY',
-        lineOrRoute: '6호선',
-        direction: '$cleanName역 하행 방면',
-        stopsRemaining: 3,
-        secondsRemaining: 480,
-        congestion: cong,
-        rawMessage: 'API 빈응답 보완 · 예정',
+        rawMessage: suffix,
       ),
     ];
   }
 
+  Uri _buildUrl(String query) {
+    final encoded = Uri.encodeComponent(query);
+    final rawPath =
+        '${ApiConfig.seoulSubwayArrivalBase}/${ApiConfig.seoulSubwayKey}/json/realtimeStationArrival/0/30/$encoded';
+    if (kIsWeb && _webProxyBase.isNotEmpty) {
+      final base = _webProxyBase.endsWith('/')
+          ? _webProxyBase.substring(0, _webProxyBase.length - 1)
+          : _webProxyBase;
+      return Uri.parse('$base?url=${Uri.encodeComponent(rawPath)}');
+    }
+    return Uri.parse(rawPath);
+  }
+
   Future<List<TransitArrival>> fetchArrivals(String stationName) async {
-    final cleanName = stationName.replaceAll(RegExp(r'\(.*?\)'), '').replaceAll('역', '').trim();
+    final cleanName =
+        stationName.replaceAll(RegExp(r'\(.*?\)'), '').replaceAll('역', '').trim();
     final now = DateTime.now();
     final prev = _lastFetch[cleanName];
     if (prev != null &&
@@ -110,49 +121,59 @@ class SubwayApiService {
       return _cache[cleanName]!;
     }
 
+    if (kIsWeb && _webProxyBase.isEmpty) {
+      final fallback = _fallbackSchedule(cleanName, now, note: '프록시 미설정');
+      _lastFetch[cleanName] = now;
+      _cache[cleanName] = fallback;
+      return fallback;
+    }
+
     final candidates = [cleanName, '${cleanName}역'];
     final seen = <String>{};
     final parsed = <TransitArrival>[];
 
-    for (final q in candidates) {
-      final encoded = Uri.encodeComponent(q);
-      final url = Uri.parse(
-        '${ApiConfig.seoulSubwayArrivalBase}/${ApiConfig.seoulSubwayKey}/json/realtimeStationArrival/0/30/$encoded',
-      );
-      final res = await http.get(url).timeout(const Duration(seconds: 12));
-      if (res.statusCode != 200) continue;
+    try {
+      for (final q in candidates) {
+        final res = await http.get(_buildUrl(q)).timeout(const Duration(seconds: 12));
+        if (res.statusCode != 200) continue;
 
-      final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-      final list = (data['realtimeArrivalList'] as List<dynamic>? ?? []);
+        final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+        final list = (data['realtimeArrivalList'] as List<dynamic>? ?? []);
 
-      for (final raw in list) {
-        final m = raw as Map<String, dynamic>;
-        final subwayId = (m['subwayId'] ?? '').toString();
-        final line = lineLabel(subwayId);
-        final dir = (m['trainLineNm'] ?? m['bstatnNm'] ?? '').toString();
-        final arvlMsg2 = (m['arvlMsg2'] ?? '').toString();
-        final sec = int.tryParse((m['barvlDt'] ?? '0').toString()) ?? 0;
-        final stops = _extractStops(arvlMsg2);
+        for (final raw in list) {
+          final m = raw as Map<String, dynamic>;
+          final subwayId = (m['subwayId'] ?? '').toString();
+          final line = lineLabel(subwayId);
+          final dir = (m['trainLineNm'] ?? m['bstatnNm'] ?? '').toString();
+          final arvlMsg2 = (m['arvlMsg2'] ?? '').toString();
+          final sec = int.tryParse((m['barvlDt'] ?? '0').toString()) ?? 0;
+          final stops = _extractStops(arvlMsg2);
 
-        final key = '$line|$dir|$stops|$arvlMsg2';
-        if (!seen.add(key)) continue;
+          final key = '$line|$dir|$stops|$arvlMsg2';
+          if (!seen.add(key)) continue;
 
-        final btrainMsg = (m['btrainSttus'] ?? '').toString();
-        parsed.add(
-          TransitArrival(
-            mode: 'SUBWAY',
-            lineOrRoute: line,
-            direction: dir,
-            stopsRemaining: stops,
-            secondsRemaining: sec,
-            congestion: _resolveCongestion(m, line, now),
-            isExpress: btrainMsg.contains('급행') || arvlMsg2.contains('급행'),
-            isLastTrain: (m['lstTrainYn'] ?? '0').toString() == '1',
-            rawMessage: arvlMsg2,
-          ),
-        );
+          final btrainMsg = (m['btrainSttus'] ?? '').toString();
+          parsed.add(
+            TransitArrival(
+              mode: 'SUBWAY',
+              lineOrRoute: line,
+              direction: dir,
+              stopsRemaining: stops,
+              secondsRemaining: sec,
+              congestion: _resolveCongestion(m, line, now),
+              isExpress: btrainMsg.contains('급행') || arvlMsg2.contains('급행'),
+              isLastTrain: (m['lstTrainYn'] ?? '0').toString() == '1',
+              rawMessage: arvlMsg2,
+            ),
+          );
+        }
+        if (parsed.isNotEmpty) break;
       }
-      if (parsed.isNotEmpty) break;
+    } catch (_) {
+      final fallback = _fallbackSchedule(cleanName, now, note: '네트워크 차단');
+      _lastFetch[cleanName] = now;
+      _cache[cleanName] = fallback;
+      return fallback;
     }
 
     final result = parsed.isNotEmpty ? parsed : _fallbackSchedule(cleanName, now);
