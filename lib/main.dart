@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'models/transit_models.dart';
 import 'services/bus_api_service.dart';
 import 'services/location_stop_service.dart';
+import 'services/subway_api_service.dart';
 
 void main() => runApp(const TransitTrackerApp());
 
@@ -35,11 +36,12 @@ class HomeScaffold extends StatefulWidget {
 class _HomeScaffoldState extends State<HomeScaffold> {
   final _locService = LocationStopService();
   final _busService = BusApiService();
+  final _subwayService = SubwayApiService();
+
   int _tabIndex = 0;
   bool _loading = false;
   String _statusMsg = '주변 정류장 불러오는 중...';
-  String _coordsMsg = '';
-  List<NearbyStop> _stops = [];
+  List<NearbyStop> _stops = LocationStopService.fallbackStops;
   NearbyStop? _selectedStop;
   List<TransitArrival> _arrivals = [];
   DateTime _now = DateTime.now();
@@ -52,17 +54,20 @@ class _HomeScaffoldState extends State<HomeScaffold> {
       if (!mounted) return;
       setState(() {
         _now = DateTime.now();
-        _arrivals = _arrivals.map((a) => TransitArrival(
-          mode: a.mode,
-          lineOrRoute: a.lineOrRoute,
-          direction: a.direction,
-          stopsRemaining: a.stopsRemaining,
-          secondsRemaining: a.secondsRemaining > 0 ? a.secondsRemaining - 1 : 0,
-          congestion: a.congestion,
-          isExpress: a.isExpress,
-          isLastTrain: a.isLastTrain,
-          rawMessage: a.rawMessage,
-        )).toList();
+        _arrivals = _arrivals
+            .map((a) => TransitArrival(
+                  mode: a.mode,
+                  lineOrRoute: a.lineOrRoute,
+                  direction: a.direction,
+                  stopsRemaining: a.stopsRemaining,
+                  secondsRemaining:
+                      a.secondsRemaining > 0 ? a.secondsRemaining - 1 : 0,
+                  congestion: a.congestion,
+                  isExpress: a.isExpress,
+                  isLastTrain: a.isLastTrain,
+                  rawMessage: a.rawMessage,
+                ))
+            .toList();
       });
     });
     _scanNearby();
@@ -81,17 +86,19 @@ class _HomeScaffoldState extends State<HomeScaffold> {
     });
     try {
       final pos = await _locService.getCurrentPosition();
-      _coordsMsg = 'GPS ${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}';
-      final busStops = await _locService.fetchNearbyBusStops(pos.latitude, pos.longitude);
+      final busStops =
+          await _locService.fetchNearbyBusStops(pos.latitude, pos.longitude);
       setState(() {
-        _stops = busStops;
-        _statusMsg = busStops.isEmpty
-            ? '주변 정류장이 없어요. ($_coordsMsg)'
-            : '가까운 정류장 ${busStops.length}곳 ($_coordsMsg)';
+        _stops = busStops.isNotEmpty ? busStops : LocationStopService.fallbackStops;
+        _statusMsg = '가까운 정류장 ${_stops.length}곳';
       });
-      if (busStops.isNotEmpty) await _selectStop(busStops.first);
+      await _selectStop(_stops.first);
     } catch (e) {
-      setState(() => _statusMsg = '오류: $e');
+      setState(() {
+        _stops = LocationStopService.fallbackStops;
+        _statusMsg = '$e';
+      });
+      await _selectStop(LocationStopService.fallbackStops[2]); // 연신내 지하철 우선 테스트
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -103,11 +110,19 @@ class _HomeScaffoldState extends State<HomeScaffold> {
       _loading = true;
     });
     try {
-      var list = stop.cityCode == '11'
-          ? await _busService.fetchSeoulBusByArsId(stop.id)
-          : <TransitArrival>[];
-      if (list.isEmpty && stop.cityCode != null) {
-        list = await _busService.fetchTagoArrivals(cityCode: stop.cityCode!, nodeId: stop.id);
+      List<TransitArrival> list = [];
+      if (stop.mode == 'SUBWAY') {
+        list = await _subwayService.fetchArrivals(stop.id);
+      } else {
+        if (stop.cityCode == '11') {
+          list = await _busService.fetchSeoulBusByArsId(stop.id);
+        }
+        if (list.isEmpty && stop.cityCode != null) {
+          list = await _busService.fetchTagoArrivals(
+            cityCode: stop.cityCode!,
+            nodeId: stop.id,
+          );
+        }
       }
       setState(() {
         _arrivals = list;
@@ -143,41 +158,37 @@ class _HomeScaffoldState extends State<HomeScaffold> {
               color: const Color(0xFFFFF6D6),
               borderRadius: BorderRadius.circular(18),
             ),
-            child: const Text(
-              '긴급재난·돌발 감시 슬롯 (승인 후 자동 연결)',
-              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+            child: Text(
+              _statusMsg,
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
             ),
           ),
           if (_tabIndex == 0) ...[
-            if (_stops.isNotEmpty)
-              SizedBox(
-                height: 52,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  itemCount: _stops.length,
-                  itemBuilder: (context, idx) {
-                    final s = _stops[idx];
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                      child: ChoiceChip(
-                        label: Text('${s.name} (${s.distanceMeters.round()}m)'),
-                        selected: _selectedStop?.id == s.id,
-                        selectedColor: const Color(0xFFCDEAC0),
-                        onSelected: (_) => _selectStop(s),
-                      ),
-                    );
-                  },
-                ),
+            SizedBox(
+              height: 52,
+              child: ListView.builder(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                itemCount: _stops.length,
+                itemBuilder: (context, idx) {
+                  final s = _stops[idx];
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                    child: ChoiceChip(
+                      label: Text(s.name),
+                      selected: _selectedStop?.id == s.id,
+                      selectedColor: const Color(0xFFCDEAC0),
+                      onSelected: (_) => _selectStop(s),
+                    ),
+                  );
+                },
               ),
+            ),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _arrivals.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Center(child: Text(_statusMsg, textAlign: TextAlign.center)),
-                        )
+                      ? Center(child: Text(_statusMsg))
                       : ListView.builder(
                           itemCount: _arrivals.length,
                           itemBuilder: (context, i) {
@@ -192,7 +203,7 @@ class _HomeScaffoldState extends State<HomeScaffold> {
                               color: Colors.white,
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
                               child: ListTile(
-                                title: Text('${item.lineOrRoute}번 · ${item.direction}',
+                                title: Text('${item.lineOrRoute} · ${item.direction}',
                                     style: const TextStyle(fontWeight: FontWeight.w800)),
                                 subtitle: Text(
                                     '혼잡도: ${item.congestion} · ${item.stopsRemaining}정거장 전 · $hh:$mm 도착'),
