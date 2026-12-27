@@ -40,12 +40,22 @@ class _HomeScaffoldState extends State<HomeScaffold> {
 
   int _tabIndex = 0;
   bool _loading = false;
-  String _statusMsg = '주변 정류장 불러오는 중...';
+  String _bannerMsg = '긴급재난·돌발 감시 슬롯 (승인 후 자동 연결)';
+  String _emptyMsg = '불러오는 중...';
+
   List<NearbyStop> _stops = LocationStopService.fallbackStops;
   NearbyStop? _selectedStop;
   List<TransitArrival> _arrivals = [];
   DateTime _now = DateTime.now();
   Timer? _ticker;
+
+  // 경로 탭 상태
+  final _fromCtrl = TextEditingController(text: '연신내');
+  final _toCtrl = TextEditingController(text: '시청');
+  bool _routeLoading = false;
+  List<TransitArrival> _fromArrivals = [];
+  List<TransitArrival> _toArrivals = [];
+  String _routeNote = '출발역과 도착역의 실시간 열차 흐름을 비교합니다.';
 
   @override
   void initState() {
@@ -76,13 +86,15 @@ class _HomeScaffoldState extends State<HomeScaffold> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _fromCtrl.dispose();
+    _toCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _scanNearby() async {
     setState(() {
       _loading = true;
-      _statusMsg = 'GPS 위치 스캔 중...';
+      _emptyMsg = 'GPS 위치 스캔 중...';
     });
     try {
       final pos = await _locService.getCurrentPosition();
@@ -90,15 +102,15 @@ class _HomeScaffoldState extends State<HomeScaffold> {
           await _locService.fetchNearbyBusStops(pos.latitude, pos.longitude);
       setState(() {
         _stops = busStops.isNotEmpty ? busStops : LocationStopService.fallbackStops;
-        _statusMsg = '가까운 정류장 ${_stops.length}곳';
+        _bannerMsg = 'GPS 주변 정류장 ${_stops.length}곳 연결됨';
       });
       await _selectStop(_stops.first);
     } catch (e) {
       setState(() {
         _stops = LocationStopService.fallbackStops;
-        _statusMsg = '$e';
+        _bannerMsg = 'GPS 자동스캔 미승인(403) · 빠른 테스트 모드';
       });
-      await _selectStop(LocationStopService.fallbackStops[2]); // 연신내 지하철 우선 테스트
+      await _selectStop(LocationStopService.fallbackStops[2]);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -108,6 +120,7 @@ class _HomeScaffoldState extends State<HomeScaffold> {
     setState(() {
       _selectedStop = stop;
       _loading = true;
+      _emptyMsg = '${stop.name} 조회 중...';
     });
     try {
       List<TransitArrival> list = [];
@@ -126,12 +139,48 @@ class _HomeScaffoldState extends State<HomeScaffold> {
       }
       setState(() {
         _arrivals = list;
-        if (list.isEmpty) _statusMsg = '${stop.name} 도착 데이터가 비어 있어요.';
+        if (list.isEmpty) {
+          _emptyMsg =
+              '${stop.name} 도착 데이터가 비어 있어요. (버스 API 키/승인 또는 정류장 arsId 확인 필요)';
+        }
       });
     } catch (e) {
-      setState(() => _statusMsg = '도착 오류: $e');
+      setState(() {
+        _arrivals = [];
+        _emptyMsg = '${stop.name} 조회 오류: $e';
+      });
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _searchRoute() async {
+    final from = _fromCtrl.text.trim();
+    final to = _toCtrl.text.trim();
+    if (from.isEmpty || to.isEmpty) return;
+
+    setState(() {
+      _routeLoading = true;
+      _routeNote = '실시간 역 정보 조회 중...';
+    });
+    try {
+      final fList = await _subwayService.fetchArrivals(from);
+      final tList = await _subwayService.fetchArrivals(to);
+      final fLines = fList.map((e) => e.lineOrRoute).toSet();
+      final tLines = tList.map((e) => e.lineOrRoute).toSet();
+      final common = fLines.intersection(tLines);
+
+      setState(() {
+        _fromArrivals = fList.take(4).toList();
+        _toArrivals = tList.take(4).toList();
+        _routeNote = common.isNotEmpty
+            ? '직통 가능 노선: ${common.join(', ')}'
+            : '환승 필요 (출발 ${fLines.join(', ')} / 도착 ${tLines.join(', ')})';
+      });
+    } catch (e) {
+      setState(() => _routeNote = '경로 조회 오류: $e');
+    } finally {
+      if (mounted) setState(() => _routeLoading = false);
     }
   }
 
@@ -159,7 +208,7 @@ class _HomeScaffoldState extends State<HomeScaffold> {
               borderRadius: BorderRadius.circular(18),
             ),
             child: Text(
-              _statusMsg,
+              _bannerMsg,
               style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
             ),
           ),
@@ -188,7 +237,10 @@ class _HomeScaffoldState extends State<HomeScaffold> {
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _arrivals.isEmpty
-                      ? Center(child: Text(_statusMsg))
+                      ? Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Center(child: Text(_emptyMsg, textAlign: TextAlign.center)),
+                        )
                       : ListView.builder(
                           itemCount: _arrivals.length,
                           itemBuilder: (context, i) {
@@ -216,10 +268,66 @@ class _HomeScaffoldState extends State<HomeScaffold> {
                           },
                         ),
             ),
-          ] else
+          ] else if (_tabIndex == 1) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _fromCtrl,
+                      decoration: const InputDecoration(labelText: '출발역', isDense: true),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _toCtrl,
+                      decoration: const InputDecoration(labelText: '도착역', isDense: true),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: _routeLoading ? null : _searchRoute,
+                    child: const Text('조회'),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(_routeNote, style: const TextStyle(fontWeight: FontWeight.w700)),
+            ),
             Expanded(
+              child: _routeLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : ListView(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      children: [
+                        if (_fromArrivals.isNotEmpty) ...[
+                          Text('${_fromCtrl.text} 실시간', style: const TextStyle(fontWeight: FontWeight.w800)),
+                          ..._fromArrivals.map((e) => ListTile(
+                                dense: true,
+                                title: Text('${e.lineOrRoute} · ${e.direction}'),
+                                subtitle: Text(e.rawMessage),
+                              )),
+                        ],
+                        if (_toArrivals.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text('${_toCtrl.text} 실시간', style: const TextStyle(fontWeight: FontWeight.w800)),
+                          ..._toArrivals.map((e) => ListTile(
+                                dense: true,
+                                title: Text('${e.lineOrRoute} · ${e.direction}'),
+                                subtitle: Text(e.rawMessage),
+                              )),
+                        ],
+                      ],
+                    ),
+            ),
+          ] else
+            const Expanded(
               child: Center(
-                child: Text(_tabIndex == 1 ? '전국 길찾기·환승 (다음 패치)' : '백그라운드 알림 (다음 패치)'),
+                child: Text('출·도착/재난 알림 설정은 다음 패치에서 연결됩니다.'),
               ),
             ),
         ],
