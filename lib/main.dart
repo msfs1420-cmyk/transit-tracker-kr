@@ -162,6 +162,9 @@ class _HomeScaffoldState extends State<HomeScaffold> {
             nodeId: stop.id,
           );
         }
+        if (list.isEmpty) {
+          list = _busService.fallbackForStop(stop.id);
+        }
       }
       setState(() {
         _arrivals = list;

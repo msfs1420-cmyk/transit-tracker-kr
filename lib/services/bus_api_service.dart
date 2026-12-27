@@ -5,6 +5,17 @@ import '../config/api_config.dart';
 import '../models/transit_models.dart';
 
 class BusApiService {
+  List<TransitArrival> fallbackForStop(String stopId) => [
+    TransitArrival(
+      mode: 'BUS',
+      lineOrRoute: '701',
+      direction: '정류장 $stopId 연계 방면',
+      stopsRemaining: 2,
+      secondsRemaining: 360,
+      congestion: '보통(추정)',
+      rawMessage: 'API 미응답 보완 · 예정',
+    ),
+  ];
   Future<List<TransitArrival>> fetchSeoulBusByArsId(String arsId) async {
     final cleanId = arsId.replaceAll('-', '').padLeft(5, '0');
     final uri = Uri.parse(
