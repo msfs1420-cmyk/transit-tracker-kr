@@ -4,6 +4,7 @@ import 'models/transit_models.dart';
 import 'services/bus_api_service.dart';
 import 'services/location_stop_service.dart';
 import 'services/subway_api_service.dart';
+import 'widgets/subway_route_diagram.dart';
 
 void main() => runApp(const TransitTrackerApp());
 
@@ -43,15 +44,16 @@ class _HomeScaffoldState extends State<HomeScaffold> {
   String _bannerMsg = '긴급재난·돌발 감시 슬롯 (승인 후 자동 연결)';
   String _emptyMsg = '불러오는 중...';
 
-  List<NearbyStop> _stops = LocationStopService.fallbackStops;
+  final _searchCtrl = TextEditingController();
+  List<NearbyStop> _stops = List<NearbyStop>.from(LocationStopService.fallbackStops);
   NearbyStop? _selectedStop;
   List<TransitArrival> _arrivals = [];
   DateTime _now = DateTime.now();
   Timer? _ticker;
 
   // 경로 탭 상태
-  final _fromCtrl = TextEditingController(text: '연신내');
-  final _toCtrl = TextEditingController(text: '시청');
+  final _fromCtrl = TextEditingController(text: '응암');
+  final _toCtrl = TextEditingController(text: '구산');
   bool _routeLoading = false;
   List<TransitArrival> _fromArrivals = [];
   List<TransitArrival> _toArrivals = [];
@@ -86,6 +88,7 @@ class _HomeScaffoldState extends State<HomeScaffold> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _searchCtrl.dispose();
     _fromCtrl.dispose();
     _toCtrl.dispose();
     super.dispose();
@@ -101,19 +104,41 @@ class _HomeScaffoldState extends State<HomeScaffold> {
       final busStops =
           await _locService.fetchNearbyBusStops(pos.latitude, pos.longitude);
       setState(() {
-        _stops = busStops.isNotEmpty ? busStops : LocationStopService.fallbackStops;
+        _stops = busStops.isNotEmpty
+            ? busStops
+            : List<NearbyStop>.from(LocationStopService.fallbackStops);
         _bannerMsg = 'GPS 주변 정류장 ${_stops.length}곳 연결됨';
       });
       await _selectStop(_stops.first);
-    } catch (e) {
+    } catch (_) {
       setState(() {
-        _stops = LocationStopService.fallbackStops;
-        _bannerMsg = 'GPS 자동스캔 미승인(403) · 빠른 테스트 모드';
+        _stops = List<NearbyStop>.from(LocationStopService.fallbackStops);
+        _bannerMsg = 'GPS 자동스캔 미승인(403) · 검색/빠른 테스트 모드';
       });
       await _selectStop(LocationStopService.fallbackStops[2]);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  Future<void> _searchAndSelect() async {
+    final query = _searchCtrl.text.trim();
+    if (query.isEmpty) return;
+
+    final isBusId = RegExp(r'^\d{4,5}$').hasMatch(query);
+    final stop = NearbyStop(
+      id: query,
+      name: isBusId ? '버스 $query' : '$query역(검색)',
+      distanceMeters: 0,
+      mode: isBusId ? 'BUS' : 'SUBWAY',
+      cityCode: isBusId ? '11' : null,
+    );
+
+    setState(() {
+      _stops.removeWhere((s) => s.id == stop.id && s.mode == stop.mode);
+      _stops.insert(0, stop);
+    });
+    await _selectStop(stop);
   }
 
   Future<void> _selectStop(NearbyStop stop) async {
@@ -141,7 +166,7 @@ class _HomeScaffoldState extends State<HomeScaffold> {
         _arrivals = list;
         if (list.isEmpty) {
           _emptyMsg =
-              '${stop.name} 도착 데이터가 비어 있어요. (버스 API 키/승인 또는 정류장 arsId 확인 필요)';
+              '${stop.name} 도착 데이터가 비어 있어요. (역명 또는 정류장 번호 5자리를 검색해보세요)';
         }
       });
     } catch (e) {
@@ -175,7 +200,7 @@ class _HomeScaffoldState extends State<HomeScaffold> {
         _toArrivals = tList.take(4).toList();
         _routeNote = common.isNotEmpty
             ? '직통 가능 노선: ${common.join(', ')}'
-            : '환승 필요 (출발 ${fLines.join(', ')} / 도착 ${tLines.join(', ')})';
+            : '환승/지선 확인 (출발 ${fLines.isEmpty ? '정보없음' : fLines.join(', ')} / 도착 ${tLines.isEmpty ? '정보없음' : tLines.join(', ')})';
       });
     } catch (e) {
       setState(() => _routeNote = '경로 조회 오류: $e');
@@ -186,6 +211,9 @@ class _HomeScaffoldState extends State<HomeScaffold> {
 
   @override
   Widget build(BuildContext context) {
+    final fromLines = _fromArrivals.map((e) => e.lineOrRoute).toSet().toList();
+    final toLines = _toArrivals.map((e) => e.lineOrRoute).toSet().toList();
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('콩버스 · 콩철', style: TextStyle(fontWeight: FontWeight.w800)),
@@ -201,8 +229,8 @@ class _HomeScaffoldState extends State<HomeScaffold> {
         children: [
           Container(
             width: double.infinity,
-            margin: const EdgeInsets.all(12),
-            padding: const EdgeInsets.all(12),
+            margin: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            padding: const EdgeInsets.all(11),
             decoration: BoxDecoration(
               color: const Color(0xFFFFF6D6),
               borderRadius: BorderRadius.circular(18),
@@ -213,8 +241,36 @@ class _HomeScaffoldState extends State<HomeScaffold> {
             ),
           ),
           if (_tabIndex == 0) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchCtrl,
+                      onSubmitted: (_) => _searchAndSelect(),
+                      decoration: InputDecoration(
+                        hintText: '역명(연신내, 응암) 또는 정류장 번호(12202)',
+                        isDense: true,
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: _loading ? null : _searchAndSelect,
+                    child: const Text('검색'),
+                  ),
+                ],
+              ),
+            ),
             SizedBox(
-              height: 52,
+              height: 50,
               child: ListView.builder(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -222,10 +278,10 @@ class _HomeScaffoldState extends State<HomeScaffold> {
                 itemBuilder: (context, idx) {
                   final s = _stops[idx];
                   return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
                     child: ChoiceChip(
                       label: Text(s.name),
-                      selected: _selectedStop?.id == s.id,
+                      selected: _selectedStop?.id == s.id && _selectedStop?.mode == s.mode,
                       selectedColor: const Color(0xFFCDEAC0),
                       onSelected: (_) => _selectStop(s),
                     ),
@@ -294,9 +350,12 @@ class _HomeScaffoldState extends State<HomeScaffold> {
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(_routeNote, style: const TextStyle(fontWeight: FontWeight.w700)),
+            SubwayRouteDiagram(
+              fromStation: _fromCtrl.text.trim(),
+              toStation: _toCtrl.text.trim(),
+              fromLines: fromLines,
+              toLines: toLines,
+              summaryText: _routeNote,
             ),
             Expanded(
               child: _routeLoading
