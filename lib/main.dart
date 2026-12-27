@@ -1,0 +1,204 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'models/transit_models.dart';
+import 'services/bus_api_service.dart';
+import 'services/location_stop_service.dart';
+
+void main() => runApp(const TransitTrackerApp());
+
+class TransitTrackerApp extends StatelessWidget {
+  const TransitTrackerApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: '콩버스 · 콩철',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        scaffoldBackgroundColor: const Color(0xFFFFFDF9),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF7CC6FE)),
+      ),
+      home: const HomeScaffold(),
+    );
+  }
+}
+
+class HomeScaffold extends StatefulWidget {
+  const HomeScaffold({super.key});
+
+  @override
+  State<HomeScaffold> createState() => _HomeScaffoldState();
+}
+
+class _HomeScaffoldState extends State<HomeScaffold> {
+  final _locService = LocationStopService();
+  final _busService = BusApiService();
+  int _tabIndex = 0;
+  bool _loading = false;
+  String _statusMsg = '주변 정류장 불러오는 중...';
+  List<NearbyStop> _stops = [];
+  NearbyStop? _selectedStop;
+  List<TransitArrival> _arrivals = [];
+  DateTime _now = DateTime.now();
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {
+        _now = DateTime.now();
+        _arrivals = _arrivals.map((a) => TransitArrival(
+          mode: a.mode,
+          lineOrRoute: a.lineOrRoute,
+          direction: a.direction,
+          stopsRemaining: a.stopsRemaining,
+          secondsRemaining: a.secondsRemaining > 0 ? a.secondsRemaining - 1 : 0,
+          congestion: a.congestion,
+          isExpress: a.isExpress,
+          isLastTrain: a.isLastTrain,
+          rawMessage: a.rawMessage,
+        )).toList();
+      });
+    });
+    _scanNearby();
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _scanNearby() async {
+    setState(() { _loading = true; _statusMsg = 'GPS 위치 스캔 중...'; });
+    try {
+      final pos = await _locService.getCurrentPosition();
+      final busStops = await _locService.fetchNearbyBusStops(pos.latitude, pos.longitude);
+      setState(() {
+        _stops = busStops;
+        _statusMsg = busStops.isEmpty ? '주변 정류장이 없어요.' : '가까운 정류장 ${busStops.length}곳';
+      });
+      if (busStops.isNotEmpty) await _selectStop(busStops.first);
+    } catch (e) {
+      setState(() => _statusMsg = '$e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _selectStop(NearbyStop stop) async {
+    setState(() { _selectedStop = stop; _loading = true; });
+    try {
+      var list = stop.cityCode == '11'
+          ? await _busService.fetchSeoulBusByArsId(stop.id)
+          : <TransitArrival>[];
+      if (list.isEmpty && stop.cityCode != null) {
+        list = await _busService.fetchTagoArrivals(cityCode: stop.cityCode!, nodeId: stop.id);
+      }
+      setState(() => _arrivals = list);
+    } catch (e) {
+      setState(() => _statusMsg = '$e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('콩버스 · 콩철', style: TextStyle(fontWeight: FontWeight.w800)),
+        backgroundColor: const Color(0xFFFFF1F5),
+        actions: [
+          IconButton(onPressed: _scanNearby, icon: const Icon(Icons.my_location_rounded)),
+        ],
+      ),
+      body: Column(
+        children: [
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFF6D6),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: const Text('🚨 긴급재난·돌발 감시 슬롯 (승인 후 자동 연결)',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+          ),
+          if (_tabIndex == 0) ...[
+            SizedBox(
+              height: 52,
+              child: ListView.builder(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                itemCount: _stops.length,
+                itemBuilder: (context, idx) {
+                  final s = _stops[idx];
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                    child: ChoiceChip(
+                      label: Text('${s.name} (${s.distanceMeters.round()}m)'),
+                      selected: _selectedStop?.id == s.id,
+                      selectedColor: const Color(0xFFCDEAC0),
+                      onSelected: (_) => _selectStop(s),
+                    ),
+                  );
+                },
+              ),
+            ),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _arrivals.isEmpty
+                      ? Center(child: Text(_statusMsg))
+                      : ListView.builder(
+                          itemCount: _arrivals.length,
+                          itemBuilder: (context, i) {
+                            final item = _arrivals[i];
+                            final eta = item.estimatedArrivalTime(_now);
+                            final hh = eta.hour.toString().padLeft(2, '0');
+                            final mm = eta.minute.toString().padLeft(2, '0');
+                            final m = (item.secondsRemaining / 60).floor();
+                            final s = item.secondsRemaining % 60;
+                            return Card(
+                              margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                              color: Colors.white,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                              child: ListTile(
+                                title: Text('${item.lineOrRoute}번 · ${item.direction}',
+                                    style: const TextStyle(fontWeight: FontWeight.w800)),
+                                subtitle: Text(
+                                    '혼잡도: ${item.congestion} · ${item.stopsRemaining}정거장 전 · $hh:$mm 도착'),
+                                trailing: Text(
+                                  item.secondsRemaining <= 30 ? '곧 도착' : '$m분 ${s}초',
+                                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+            ),
+          ] else
+            Expanded(
+              child: Center(
+                child: Text(_tabIndex == 1 ? '전국 길찾기·환승 (다음 패치)' : '백그라운드 알림 (다음 패치)'),
+              ),
+            ),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tabIndex,
+        onDestinationSelected: (i) => setState(() => _tabIndex = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.near_me), label: '주변'),
+          NavigationDestination(icon: Icon(Icons.alt_route), label: '경로'),
+          NavigationDestination(icon: Icon(Icons.notifications), label: '알림'),
+        ],
+      ),
+    );
+  }
+}
